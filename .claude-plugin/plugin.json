@@ -1,0 +1,10 @@
+{
+  "name": "animation-studio",
+  "description": "Four free Claude skills that turn Claude into your own animation studio: it turns any photo into an animated movie scene where everyone still looks like themselves, makes the scene move, adds the voices and the sound, and turns a few photos and one sentence into a full animated short film starring the people in them. No credits get spent until you say yes.",
+  "version": "1.0.0",
+  "author": { "name": "Maverick Maltin", "url": "https://mavgpt.ai" },
+  "homepage": "https://github.com/maverickmaltin/animation-studio-skill",
+  "repository": "https://github.com/maverickmaltin/animation-studio-skill",
+  "license": "MIT",
+  "keywords": ["animation", "animation studio", "cartoon", "animated movie", "short film", "anime", "claymation", "AI video", "Seedance", "Higgsfield", "lip sync"]
+}

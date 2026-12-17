@@ -1,0 +1,15 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "animation-studio-skill",
+  "description": "The Animation Studio skill: four free Claude skills that turn any photo into a scene from an animated movie that actually moves",
+  "owner": { "name": "Maverick Maltin", "url": "https://mavgpt.ai" },
+  "plugins": [
+    {
+      "name": "animation-studio",
+      "description": "Four Claude skills for your own animated films: any photo as an animated movie scene, the scene moving, the voices and the sound, and a full animated short from a few photos and one sentence.",
+      "source": "./",
+      "category": "entertainment",
+      "homepage": "https://github.com/maverickmaltin/animation-studio-skill"
+    }
+  ]
+}
