@@ -30,9 +30,10 @@ made with `/cartoon` (`status` says which). For a short film, each shot gets ani
   smiles, blinks and breathes, hair and clothes stir, and the camera drifts slowly in. A drawing
   needs an action.
 - **How long**: `"seconds"` on the shot, 5 by default (3 to 10 works best).
-- **Someone talks?** `"line"` on the shot, under 10 words, and `"speaker"` when more than one
+- **Someone talks?** `"line"` on the shot, 7 to 10 words, and `"speaker"` when more than one
   person is in it. Seedance says it in the clip; `/voices` gives them a voice that stays the same,
-  with their mouth matched to it.
+  with their mouth matched to it when they're alone in the shot (in a group shot the line plays
+  like a dub).
 
 Real people in it? Ask once that everyone's OK with being animated (a child only with their
 parent's OK), unless they already said so for `/cartoon`.

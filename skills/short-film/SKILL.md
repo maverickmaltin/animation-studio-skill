@@ -57,7 +57,8 @@ in the film folder:
 
 - `"photo"` (or `"photos"`, up to 3); `"spot"` says which one they are in a group photo.
 - `"character"` and `"role"` are optional: by default they play themselves.
-- `"sounds"` is how their voice sounds: it picks their voice later.
+- `"sounds"` is how their voice sounds, and whose voice it is ("a warm woman's voice", "a bright
+  little girl's voice"): it picks their voice later.
 
 Run `cast`. It copies the photos into `photos/`, converts iPhone photos, warns about very small ones
 (under 512 pixels) and makes the cast sheet. Look at each photo yourself. Each person's id is their
@@ -88,11 +89,11 @@ Write `film.json` in the film folder. A short is 30 to 60 seconds: 5 to 8 shots,
   {"type": "title"},
   {"type": "shot", "cast": ["leo"], "seconds": 4, "action": "Leo lowers his binoculars, eyes wide in horror",
    "place": "on top of a lifeguard tower", "camera": "fast push-in on his face",
-   "line": "The ice cream truck is leaving!"},
+   "line": "Code red! The ice cream truck is leaving!"},
   {"type": "card", "text": "Meanwhile..."},
-  {"type": "shot", "cast": "all", "seconds": 5, "beat": "big",
-   "action": "The three friends skid to a stop at the truck and hold up three enormous ice cream cones",
-   "line": "Three scoops. Each.", "speaker": "maya"},
+  {"type": "shot", "cast": ["maya"], "seconds": 5, "beat": "big",
+   "action": "Maya skids to a stop at the truck and holds up an enormous three-scoop cone, triumphant",
+   "line": "Three scoops each, and nobody tells Mom."},
   {"type": "end"}
  ]}
 ```
@@ -107,8 +108,11 @@ How to write the shots:
   People with no photo of their own can only be in that one shot.
 - **Everyone in the cast** is in at least one shot, and the star in two or more. Up to 4 people in a
   drawn shot: more than that and faces get lost.
-- **Spoken lines** (`line`): two to four in the whole film, under 10 words each, and one speaker a
-  shot (`"speaker"`, needed when more than one person is in it). Their mouth moves with the line.
+- **Spoken lines** (`line`): two to four in the whole film, 7 to 10 words each, and one speaker a
+  shot (`"speaker"`, needed when more than one person is in it). Give each line a shot of the
+  speaker alone (a close-up is ideal): the lip-sync matches their mouth to it there, but it needs
+  about 2 seconds of talking, and in a group shot it drops everyone else, so those lines play like
+  a dub.
 - **Narration** (`vo`): one short line, under 16 words (8 to 12 is plenty), about 2.5 words a
   second, never in the same shot as a spoken line. The style picks the storyteller's voice.
 - **Cards** (`card`): 2 to 5 words.

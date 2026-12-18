@@ -47,12 +47,12 @@ pictures; then the clips, which start from the pictures; then the voices, the li
    - `estimate_audio_cost` for a voice line (model `elevenlabs_v4`, the line as the prompt, its
      `dialogue`) and the music (its `params`).
 
-   The lip-syncs can't be priced until the clip and the line exist: say so, and price each one when
-   you get there. Add the rest up and ask once: **"Make the whole film with Higgsfield? It uploads the
-   photos to Higgsfield and costs about X credits, plus the lip-syncs, which I'll price when we get
-   to them."** Say what a cheaper draft
-   costs too: `"resolution": "480p"` in `film.json` is less than half the price. Nothing is uploaded
-   or spent until they say yes. If Higgsfield asks which balance to pay from, ask them that too.
+   A lip-sync (`lipsync`, only for a shot with the speaker alone in it) costs what its clip does:
+   count it in, at the clip's price. It can only be estimated once its clip and line exist. Add it
+   all up and ask once: **"Make the whole film with Higgsfield? It uploads the photos to Higgsfield
+   and costs about X credits."** Say what a cheaper draft costs too: `"resolution": "480p"` in
+   `film.json` is less than half the price. Nothing is uploaded or spent until they say yes. If
+   Higgsfield asks which balance to pay from, ask them that too.
 3. **Upload the photos, once.** For each file in `photos/`, run `media_upload` with the filename,
    then `curl -X PUT -T photos/maya-1.jpg "<upload_url>"` with the content type it gives, then
    `media_confirm`. Write the ids into `photos/higgsfield.json` (`{"maya-1.jpg": "<id>"}`) so a later
@@ -95,12 +95,16 @@ pictures; then the clips, which start from the pictures; then the voices, the li
    `film.json` (`"narrator_voice"`, `"narrator_voice_id"`), then run `shots` again so every line's
    params carry its voice. `generate_audio` (or `generate_audio_batch`) with each line's `params`,
    and download each as its `save_as`: `sound/line-03.mp3`, `sound/vo-01.mp3`.
-10. **The lip-sync** (`lipsync`). For each talking shot, once its clip and its line are made: the
-    clip as `video` (its job id, or upload the file) and the line as `audio_references` (upload it).
-    Price it with `estimate_video_cost` (model `intone`, its `params`, those medias), ask, then
-    `generate_video` with the same, and download it as its `save_as`: `scenes/scene-03-talk.mp4`.
-    It's the same clip with the mouth moving to the character's own voice, and the cut uses it in
-    place of the clip. Skipped, the line plays over the clip like a dub.
+10. **The lip-sync** (`lipsync`: the shots with the speaker alone in them). Once a shot's clip and
+    line are made, run `animator.py shots` again: it makes the timed line,
+    `sound/line-03-sync.mp3`. Upload the clip and the timed line (a clip's job id doesn't work
+    here), check the price with `estimate_video_cost` (model `intone`, its `params`, the clip as
+    `video`, the timed line as `audio_references`), then `generate_video` with the same, and
+    download it as its `save_as`: `scenes/scene-03-talk.mp4`. It's the same clip with the mouth
+    moving to the character's own voice, and the cut uses it in place of the clip. Watch it first:
+    Intone can say part of a line a little later or differently. A line with under 2 seconds of
+    talking can't be lip-synced (`too_short`; a refused job costs nothing). Skipped, or in a group
+    shot, the line plays over the clip like a dub.
 11. **The music** (`music`). `generate_audio` with its `params` (model `elevenlabs_music_v2_5`, the
     brief as the prompt, its `duration` and `force_instrumental` true). Download it as
     `sound/music.mp3`. The brief has the timestamps: the title, the big moment and the ending.
@@ -115,10 +119,10 @@ Always run the estimates: prices change. As a guide, on Higgsfield in December 2
 - Seedance 2.5 video: about 7 credits a second at 720p (a 5-second clip is about 35), about 3 a
   second at 480p, about 16 a second at 1080p;
 - a voice line: about a quarter of a credit; the music: about 9 credits a minute;
-- a lip-sync: priced once the clip and the line exist.
+- a lip-sync: what its clip costs (a 4-second one is about 28 at 720p, 12 at 480p).
 
-A 40-second film with 7 shots (about 30 seconds of video) comes to about 225 credits at 720p, or
-about 105 at 480p, plus the lip-syncs.
+A 40-second film with 7 shots (about 30 seconds of video) and 2 lip-syncs comes to about 280
+credits at 720p, or about 130 at 480p.
 
 ## Without Higgsfield
 
@@ -152,8 +156,9 @@ story and the timing before anything gets made.
 
 **The voices:** the best free option is the people in it recording their own lines as voice memos,
 one file a line: `animator.py add memo.m4a --line 3`. Or `animator.py voice --say` on a Mac: a free
-draft with a different Mac voice for each character (`sound/line-03.wav`). It sounds robotic, but
-it's free and it's good for the timing.
+draft with a different Mac voice for each character (`sound/line-03.say.wav`). It sounds robotic,
+but it's free and it's good for the timing. A draft plays in the cut until a real voice replaces it,
+and `shots` still lists its line to make.
 
 **The music:** a track they have the rights to use (their own, a music library they pay for, or a
 free library such as YouTube's): `"music": "~/Music/track.mp3"` in `film.json`, and `"music_by"` to

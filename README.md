@@ -116,9 +116,9 @@ paid Higgsfield plan.
 **What it costs** (December 2026; the skills always check the real price first): a cartoon picture or
 a character design is about 1 credit; video is about 7 credits a second at 720p (a 5-second clip is
 about 35), or about 3 a second at 480p; a voice line about a quarter of a credit; the music about 9
-credits a minute; a lip-sync is priced when you get to it. A 40-second short with 7 shots (about 30 seconds
-of video) comes to about 225 credits at 720p, or about 105 as a 480p draft, plus the lip-syncs. It asks before spending
-any.
+credits a minute; a lip-sync costs what its clip does. A 40-second short with 7 shots (about 30
+seconds of video) and 2 lip-syncs comes to about 280 credits at 720p, or about 130 as a 480p draft.
+It asks before spending any.
 
 ## The fine print
 

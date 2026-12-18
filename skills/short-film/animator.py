@@ -326,6 +326,56 @@ def probe(path):
     return info
 
 
+_SILENCES = {}
+
+
+def silences(path):
+    """A voice file's length and its quiet stretches (under -45 dB for 0.12 s or more), in seconds."""
+    key = (str(path), Path(path).stat().st_mtime if Path(path).exists() else 0)
+    if key in _SILENCES:
+        return _SILENCES[key]
+    d = probe(path)["duration"]
+    r = subprocess.run([ffmpeg(), "-hide_banner", "-i", str(path), "-af", "silencedetect=n=-45dB:d=0.12",
+                        "-f", "null", "-"], capture_output=True, text=True, errors="replace")
+    gaps, start = [], None
+    for m in re.finditer(r"silence_(start|end): (-?\d+(?:\.\d+)?)", r.stderr):
+        if m.group(1) == "start":
+            start = max(0.0, float(m.group(2)))
+        elif start is not None:
+            gaps.append((start, min(d, float(m.group(2)))))
+            start = None
+    if start is not None:
+        gaps.append((start, d))
+    _SILENCES[key] = (d, gaps)
+    return d, gaps
+
+
+def talk_seconds(path):
+    """How long the words in a voice file take, the pauses between them not counted."""
+    d, gaps = silences(path)
+    return max(0.0, d - sum(max(0.0, e - s) for s, e in gaps))
+
+
+def speech_span(path):
+    """Where the talking starts and stops in a voice file, in seconds. AI voices and voice memos often come
+    with silence before and after the words (Higgsfield's voice lines do): that silence doesn't count."""
+    d, gaps = silences(path)
+    lead, last = 0.0, d
+    if gaps and gaps[0][0] <= 0.1:
+        lead = gaps[0][1]
+    if gaps and gaps[-1][1] >= d - 0.3 and gaps[-1][0] > lead:
+        last = gaps[-1][0]
+    return (lead, last) if last - lead >= 0.2 else (0.0, d)
+
+
+def voice_event(path):
+    """A voice line for the mix, from just before its first word to just after its last, so it starts on
+    its cue whatever silence the file starts with."""
+    lead, last = speech_span(path)
+    ss = max(0.0, lead - 0.05)
+    return {"path": path, "vol": 1.0, "kind": "voice", "ss": ss, "dur": last - ss + 0.15}
+
+
 _LOUD = {}
 
 
@@ -1090,6 +1140,14 @@ def review(movie, t, scenes, cast, total):
                 w.append(f"Scene {s['id']}: the line takes about {est:.1f} s but the shot is {s['dur']:.1f} s.")
             if words(s["line"]) > 12:
                 w.append(f"Scene {s['id']}: the line is {words(s['line'])} words. Short lines play best: under 10.")
+            if len(s["people"]) > 1:
+                w.append(f"Scene {s['id']}: a line in a group shot can't be lip-synced (the lip-sync works on one "
+                         "character alone, and drops the others): it plays like a dub. For a lip-synced line, give "
+                         "it a shot of the speaker alone.")
+            elif words(s["line"]) < 7:
+                w.append(f"Scene {s['id']}: the line is {words(s['line'])} words, too short to lip-sync (it needs "
+                         "about 2 seconds of talking: 7 words or more). Shorter, it plays like a dub, which works "
+                         "when the speaker is seen from behind or far away.")
             if not s["speaker"]:
                 w.append(f"Scene {s['id']}: who says the line? Add them to the shot, or a \"speaker\".")
             if s["vo"]:
@@ -1230,12 +1288,34 @@ def long_lines(movie, scenes):
         lf = line_file(movie, s)
         if not lf:
             continue
-        d, room = probe(lf)["duration"], s["dur"] - s["line_at"]
+        lead, last = speech_span(lf)
+        d, room = last - lead, s["dur"] - s["line_at"]
         if d > room + 0.3:
-            msgs.append(f"Scene {s['id']}: {lf.name} is {d:.1f} s, but the shot has {room:.1f} s left for it, so it "
-                        f"runs {d - room:.1f} s into what comes next. Trim the quiet at its ends, say it faster, or "
-                        "give the shot more time.")
+            msgs.append(f"Scene {s['id']}: {lf.name} talks for {d:.1f} s, but the shot has {room:.1f} s left for it, "
+                        f"so it runs {d - room:.1f} s into what comes next. Say it faster, or give the shot more time.")
     return msgs
+
+
+def sync_line(movie, sc, stale=()):
+    """The line ready for the lip-sync, sound/line-03-sync.mp3: silence, then the words where they fall in the
+    shot (line_at into it, as in the cut without a lip-sync). Intone gives the clip back up to the last word,
+    rounded up to the second (4 s at least: silence after the words doesn't count, so the cut plays the rest
+    of a longer shot from the first clip), and won't take a line with under 2 s of talking. An MP3, as
+    Higgsfield keeps every sound upload as one. None until the clip and the line, in a real voice, are made."""
+    lf, clip = line_file(movie, sc), shot_clip(movie, sc, talk=False)
+    if not real_voice(lf) or lf in stale or not clip or talk_seconds(lf) < LIPSYNC_TALK:
+        return None
+    ev, lead = voice_event(lf), speech_span(lf)[0]
+    words_at = sc["from"] + sc["line_at"]
+    dest = movie / "sound" / f"line-{sc['id']:02d}-sync.mp3"
+    if dest.exists() and dest.stat().st_mtime >= max(lf.stat().st_mtime, clip.stat().st_mtime):
+        if abs(speech_span(dest)[0] - words_at) < 0.08:
+            return dest
+    delay = max(0.0, words_at - (lead - ev["ss"]))
+    run_ff(["-ss", f"{ev['ss']:.3f}", "-t", f"{ev['dur']:.3f}", "-i", str(lf),
+            "-af", f"adelay={int(round(delay * 1000))}:all=1",
+            "-ac", "1", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "192k", str(dest)], f"make {dest.name}")
+    return dest
 
 
 def shot_text(s):
@@ -1257,16 +1337,64 @@ def changed_since_made(movie, shots):
         for f in dict.fromkeys(x for x in (shot_still(movie, s), shot_clip(movie, s, talk=False), talk_clip(movie, s)) if x):
             key, mt = rel(movie, f), round(f.stat().st_mtime, 3)
             r = rec.get(key)
-            if isinstance(r, dict) and r.get("mtime") == mt:
+            same = isinstance(r, dict) and r.get("mtime") == mt
+            if same and "text" in r:
                 was = str(r.get("text") or "")
                 if was and now and difflib.SequenceMatcher(None, was, now).ratio() < 0.5:
                     msgs.append(f"Scene {s['id']}: {f.name} was made for a different shot (\"{r.get('action') or was}\"). "
                                 "If the scenes were renumbered, put their ids back; if the shot was rewritten, make it again.")
                 continue
-            rec[key] = {"mtime": mt, "text": now, "action": s["action"][:90]}
+            # a lip-synced clip's record also keeps the words it says (voice_changed): keep them
+            rec[key] = {**(r if same else {}), "mtime": mt, "text": now, "action": s["action"][:90]}
             changed = True
     if changed:
         write_json(path, rec)
+    return msgs
+
+
+def said(words):
+    return re.sub(r"[^a-z0-9']+", " ", (words or "").lower().replace("\u2019", "'")).strip()
+
+
+def voice_changed(movie, scenes):
+    """Voices made for words that have changed since: a line rewritten after its voice, free draft or lip-sync
+    was made still says the old words. Each is noted in .made.json the first time it's seen, with the words
+    it was made for. Returns {file: (scene, the old words, the new words)}."""
+    path = movie / ".made.json"
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, ValueError):
+        rec = {}
+    rec = rec if isinstance(rec, dict) else {}
+    stale, changed = {}, False
+    for s in scenes:
+        pairs = [(vo_file(movie, s), s["vo"])] if s["vo"] else []
+        if s["type"] == "shot" and s["line"]:
+            pairs += [(line_file(movie, s), s["line"]), (talk_clip(movie, s), s["line"])]
+        for f, words in pairs:
+            if not f:
+                continue
+            key, mt = rel(movie, f), round(f.stat().st_mtime, 3)
+            r = rec.get(key)
+            same = isinstance(r, dict) and r.get("mtime") == mt
+            if same and "said" in r:
+                if said(r["said"]) != said(words):
+                    stale[f] = (s, r["said"], words)
+                continue
+            rec[key] = {**(r if same else {}), "mtime": mt, "said": words}
+            changed = True
+    if changed:
+        write_json(path, rec)
+    return stale
+
+
+def stale_notes(movie, stale):
+    msgs = []
+    for f, (s, old, new) in stale.items():
+        fix = ("voice --say makes it again" if is_draft(f) else "make the lip-sync again (voices)"
+               if f.stem.endswith("-talk") else "make it again (voices), or record it again")
+        msgs.append(f"Scene {s['id']}: {rel(movie, f)} says \"{old}\", but the words are now \"{new}\": {fix}. "
+                    "It counts as not made until then.")
     return msgs
 
 
@@ -1280,6 +1408,16 @@ def line_file(movie, sc):
 
 def vo_file(movie, sc):
     return newest(movie / "sound", f"vo-{sc['id']:02d}", AUDIO_EXT + VIDEO_EXT)
+
+
+def is_draft(f):
+    """A free Mac voice from voice --say (line-03.say.wav): it plays in the cut, good for the timing, but it
+    isn't a finished voice, so the plan still lists that line to make."""
+    return bool(f) and f.name.lower().endswith(".say.wav")
+
+
+def real_voice(f):
+    return bool(f) and not is_draft(f)
 
 
 def sfx_file(movie, sc):
@@ -1864,6 +2002,8 @@ def build_plan(movie, t, scenes, cast, total, G):
             "lipsync": [], "sounds": [], "music": None, "totals": {}}
     shots = [s for s in scenes if s["type"] == "shot"]
     acting = {p for s in shots for p in s["people"] if not s["photo"]}
+    stale = voice_changed(movie, scenes)
+    fresh = lambda f: real_voice(f) and f not in stale  # noqa: E731
 
     # 1. Everyone becomes a character once, from their photos, so they look the same in every shot.
     for c in cast:
@@ -1982,13 +2122,25 @@ def build_plan(movie, t, scenes, cast, total, G):
                 "scene": s["id"], "who": speaker["name"], "line": s["line"],
                 "voice": (speaker["voice"] or ("picked" if vid else "not picked yet"))
                 + (f" ({speaker['sounds']})" if speaker["sounds"] else ""),
-                "save_as": f"sound/line-{s['id']:02d}.mp3", "made": bool(line_file(movie, s)),
+                "save_as": f"sound/line-{s['id']:02d}.mp3", "made": fresh(line_file(movie, s)),
                 "params": {"model": "elevenlabs_v4", "prompt": s["line"],
                            "dialogue": [{"text": s["line"], "voice_type": "preset", "voice_id": vid or PICK}]}})
-            plan["lipsync"].append({
-                "scene": s["id"], "video": f"scenes/{tag}.mp4", "audio": f"sound/line-{s['id']:02d}.mp3",
-                "save_as": f"scenes/{tag}-talk.mp4", "made": bool(talk_clip(movie, s)),
-                "params": {"model": "intone", "resolution": t["resolution"]}})
+            if len(s["people"]) > 1:
+                plan["lines"][-1]["dub"] = f"plays over the clip like a dub: {GROUP_DUB}"
+            else:
+                clip, sync, tc = shot_clip(movie, s, talk=False), sync_line(movie, s, stale), talk_clip(movie, s)
+                lf = line_file(movie, s)
+                entry = {
+                    "scene": s["id"], "video": rel(movie, clip) if clip else f"scenes/{tag}.mp4",
+                    "audio": rel(movie, sync) if sync else f"sound/line-{s['id']:02d}-sync.mp3",
+                    "ready": bool(sync), "upload": "both files, with media_upload: a clip's job id doesn't work here",
+                    "save_as": f"scenes/{tag}-talk.mp4", "made": bool(tc) and tc not in stale,
+                    "params": {"model": "intone", "resolution": t["resolution"]}}
+                if fresh(lf) and talk_seconds(lf) < LIPSYNC_TALK:
+                    entry["too_short"] = (f"{talk_seconds(lf):.1f} s of talking, and the lip-sync needs "
+                                          f"{LIPSYNC_TALK:g}: it plays like a dub. To lip-sync it, make the line "
+                                          "longer (7 words or more) and its voice again")
+                plan["lipsync"].append(entry)
         # 5. Extra sound effects, only where the clip's own sound needs one.
         if s["sfx"]:
             plan["sounds"].append({"scene": s["id"], "search": s["sfx"], "at": s["sfx_at"],
@@ -1999,7 +2151,7 @@ def build_plan(movie, t, scenes, cast, total, G):
             plan["narration"].append({
                 "scene": s["id"], "text": s["vo"], "save_as": f"sound/vo-{s['id']:02d}.mp3",
                 "voice": (t["narrator_voice"] or ("picked" if nid else "not picked yet")) + f" ({t['narrator'] or G['vo']})",
-                "made": bool(vo_file(movie, s)),
+                "made": fresh(vo_file(movie, s)),
                 "params": {"model": "elevenlabs_v4", "prompt": s["vo"],
                            "dialogue": [{"text": s["vo"], "voice_type": "preset", "voice_id": nid or PICK}]}})
     mp = music_plan(t, scenes, total, G)
@@ -2009,17 +2161,27 @@ def build_plan(movie, t, scenes, cast, total, G):
 
     def todo(key, need=False):
         return [x for x in plan[key] if not x["made"] and (not need or x.get("needed", True))]
-    clips = todo("clips")
+    clips, lips = todo("clips"), [x for x in todo("lipsync") if "too_short" not in x]
+    gen = {c["scene"]: c["params"]["duration"] for c in plan["clips"]}
     plan["totals"] = {"characters": len(todo("characters", need=True)), "stills": len(todo("stills")),
                       "clips": len(clips), "clip_seconds": sum(c["params"]["duration"] for c in clips),
                       "lines": len(todo("lines")), "narration": len(todo("narration")),
-                      "lipsync": len(todo("lipsync")),
+                      "lipsync": len(lips), "lipsync_seconds": sum(gen.get(x["scene"], 5) for x in lips),
                       "music_seconds": 0 if plan["music"]["made"] or len(scenes) == 1 else mp["seconds"]}
     plan["music"]["optional"] = len(scenes) == 1
     return plan
 
 
-# Higgsfield's prices in December 2026, for a first idea only: the estimate tools give today's.
+# Intone won't lip-sync a recording with under 2 seconds of talking in it ("The voice has no speech"):
+# in December 2026 it refused lines with 1.4 to 1.7 s of talking and took ones with 2.4 s and more. And it
+# works on one character alone: given a shot of three, it rebuilt the shot around the speaker and dropped
+# the other two. So only a shot with the speaker alone in it gets a lip-sync; a group shot's line is a dub.
+LIPSYNC_TALK = 2.0
+GROUP_DUB = ("it's a group shot, and the lip-sync works on one character alone (it rebuilds the shot around "
+             "them and drops the others)")
+
+# Higgsfield's prices in December 2026, for a first idea only: the estimate tools give today's. A lip-sync
+# (Intone) costs what Seedance does for the same seconds of clip.
 GUIDE_PRICE = {"character": 1.0, "still": 0.75, "line": 0.23, "music_s": 0.15,
                "clip_s": {"480p": 3.0, "720p": 7.0, "1080p": 16.0}}
 
@@ -2028,7 +2190,7 @@ def rough_cost(plan, resolution):
     tt = plan["totals"]
     c = (tt["characters"] * GUIDE_PRICE["character"] + tt["stills"] * GUIDE_PRICE["still"]
          + (tt["lines"] + tt["narration"]) * GUIDE_PRICE["line"] + tt["music_seconds"] * GUIDE_PRICE["music_s"])
-    return c + tt["clip_seconds"] * GUIDE_PRICE["clip_s"][resolution]
+    return c + (tt["clip_seconds"] + tt["lipsync_seconds"]) * GUIDE_PRICE["clip_s"][resolution]
 
 
 def cmd_shots(args):
@@ -2039,7 +2201,7 @@ def cmd_shots(args):
     for s in scenes:
         if s["type"] == "shot" and s["photo"]:
             scene_photo(movie, s, make=True)
-    for w in warns:
+    for w in warns + stale_notes(movie, voice_changed(movie, scenes)):
         out("WARN", w)
     plan = build_plan(movie, t, scenes, cast, total, G)
     write_json(movie / "shots.json", plan)
@@ -2057,7 +2219,8 @@ def cmd_shots(args):
     bits = [f"{tt['characters']} character{'s' if tt['characters'] != 1 else ''}", f"{tt['stills']} pictures",
             f"{tt['clips']} clips ({tt['clip_seconds']} s of video at {t['resolution']}, {t['format']})"]
     if tt["lines"] or tt["narration"]:
-        bits.append(f"{tt['lines'] + tt['narration']} voice lines")
+        n = tt['lines'] + tt['narration']
+        bits.append(f"{n} voice line{'s' if n != 1 else ''}")
     if tt["lipsync"]:
         bits.append(f"{tt['lipsync']} lip-sync{'s' if tt['lipsync'] != 1 else ''}")
     if tt["music_seconds"]:
@@ -2067,7 +2230,7 @@ def cmd_shots(args):
         lo = rough_cost(plan, "480p")
         out("ROUGHLY", f"about {rough_cost(plan, t['resolution']):.0f} credits on Higgsfield at {t['resolution']}"
             + (f" (about {lo:.0f} at 480p)" if t["resolution"] != "480p" else "")
-            + (", plus the lip-syncs: price them" if tt["lipsync"] else "")
+            + (", the lip-syncs included" if tt["lipsync"] else "")
             + ". December 2026 prices: run the estimates before you ask")
     out("PROMPTS", str(movie / "shots.json"))
     out("NEXT", "price it, ask once, then make it in order: the characters, the pictures, the clips, the voices, "
@@ -2116,7 +2279,9 @@ def cmd_check(args):
     want = W / H
     shots = [s for s in scenes if s["type"] == "shot"]
     by = {c["id"]: c for c in cast}
-    for w in warns + changed_since_made(movie, shots):
+    stale = voice_changed(movie, scenes)
+    fresh = lambda f: real_voice(f) and f not in stale  # noqa: E731
+    for w in warns + changed_since_made(movie, shots) + stale_notes(movie, stale):
         out("WARN", w)
     acting = {p for s in shots for p in s["people"] if not s["photo"]}
     need = [c for c in cast if c["photos"] and c["id"] in acting]
@@ -2150,19 +2315,35 @@ def cmd_check(args):
         if not info["video"]:
             out(f"SCENE {s['id']}", f"{clip.name} has no picture in it.")
             continue
-        if info["duration"] + 0.05 < need_s:
+        talk = clip.stem.endswith("-talk")
+        first = shot_clip(movie, s, talk=False) if talk else None
+        if info["duration"] + 0.05 < need_s and first and probe(first)["duration"] > info["duration"] + 0.1:
+            notes.append(f"the lip-sync stops after the last word, at {info['duration']:.1f} s: the rest of the shot "
+                         f"comes from {first.name}")
+        elif info["duration"] + 0.05 < need_s:
             notes.append(f"it's {info['duration']:.1f} s but needs {need_s:.1f} s (from {s['from']:g} s + {s['dur']:.1f} s): "
                          f"the last {need_s - info['duration']:.1f} s hold still")
         if info["height"] and abs(info["width"] / info["height"] - want) > 0.08:
             notes.append(f"it's {info['width']}x{info['height']}, not {t['format']}: it gets cropped to fit")
-        talk = clip.stem.endswith("-talk")
         if s["line"]:
             lf = line_file(movie, s)
-            if talk:
+            group = len(s["people"]) > 1
+            if talk and group:
+                notes.append(f"lip-synced to the line, but {GROUP_DUB}: check everyone is still in it, or delete "
+                             f"{clip.name} to use the first clip with the line as a dub")
+            elif talk:
                 notes.append("lip-synced to the line")
+            elif lf and group:
+                notes.append(f"the line plays over the clip like a dub ({lf.name}): {GROUP_DUB}")
+            elif lf and real_voice(lf) and lf not in stale and talk_seconds(lf) < LIPSYNC_TALK:
+                notes.append(f"the line plays over the clip like a dub ({lf.name}): it has {talk_seconds(lf):.1f} s "
+                             f"of talking, and the lip-sync needs {LIPSYNC_TALK:g}. To lip-sync it, make the line "
+                             "longer (7 words or more) and its voice again")
             elif lf:
+                sync = sync_line(movie, s, stale)
                 notes.append(f"the line plays over the clip ({lf.name}), not lip-synced yet: run the lip-sync "
-                             "(voices) so the mouth matches, or keep it like a dub")
+                             + (f"with {rel(movie, sync)} " if sync else "")
+                             + "(voices) so the mouth matches, or keep it like a dub")
             elif info["audio"]:
                 notes.append("the line is in the clip's own sound, in the clip's own voice")
             else:
@@ -2179,28 +2360,31 @@ def cmd_check(args):
     out("CLIPS", f"{clips} of {len(shots)}" + (f". Missing: scene {', '.join(map(str, missing_clip))}" if missing_clip else ""))
     lines = [s for s in shots if s["line"] and s["speaker"]]
     if lines:
-        have = [s for s in lines if line_file(movie, s) or talk_clip(movie, s)]
-        synced = [s for s in lines if talk_clip(movie, s)]
+        synced = [s for s in lines if talk_clip(movie, s) and talk_clip(movie, s) not in stale]
+        have = [s for s in lines if fresh(line_file(movie, s)) or s in synced]
+        drafts = sum(1 for s in lines if s not in have and is_draft(line_file(movie, s)))
         out("LINES", f"{len(have)} of {len(lines)} in the characters' voices, {len(synced)} lip-synced"
             + (f". Not made yet: scene {', '.join(str(s['id']) for s in lines if s not in have)}"
-               if len(have) < len(lines) else ""))
+               if len(have) < len(lines) else "")
+            + (f" ({drafts} free draft{'s' if drafts != 1 else ''} until then)" if drafts else ""))
         for m in long_lines(movie, scenes):
             out("TOO LONG", m)
     vos = [s for s in scenes if s["vo"]]
     if vos:
-        have = 0
         for s in vos:
             f = vo_file(movie, s)
             if not f:
                 continue
-            have += 1
-            d = probe(f)["duration"]
+            lead, last = speech_span(f)
+            d = last - lead
             st, (end, what) = vo_room(s, vos, scenes, by, total)
             if st + d > end + 0.05:
-                out("NARRATION", f"{f.name} is {d:.1f} s and runs {st + d - end:.1f} s into {what}. "
+                out("NARRATION", f"{f.name} talks for {d:.1f} s and runs {st + d - end:.1f} s into {what}. "
                     "Make it shorter or faster, or give the scene more time.")
-        gone = [f"vo-{s['id']:02d}" for s in vos if not vo_file(movie, s)]
-        out("NARRATION", f"{have} of {len(vos)} lines" + (f". Missing: {', '.join(gone)}" if gone else ""))
+        gone = [f"vo-{s['id']:02d}" for s in vos if not fresh(vo_file(movie, s))]
+        drafts = sum(1 for s in vos if is_draft(vo_file(movie, s)))
+        out("NARRATION", f"{len(vos) - len(gone)} of {len(vos)} lines" + (f". Missing: {', '.join(gone)}" if gone else "")
+            + (f" ({drafts} free draft{'s' if drafts != 1 else ''} until then)" if drafts else ""))
     fx = [s for s in shots if sfx_file(movie, s)]
     if fx:
         out("SOUNDS", f"extra sound effects in scene {', '.join(str(s['id']) for s in fx)}")
@@ -2224,8 +2408,8 @@ def cmd_check(args):
     elif missing_clip:
         out("NEXT", "make the missing clips, or cut a preview now (a missing clip shows its picture, slowly moving). "
             "To finish without a shot, take it out of film.json")
-    elif (lines and len([s for s in lines if line_file(movie, s) or talk_clip(movie, s)]) < len(lines)) \
-            or any(not vo_file(movie, s) for s in vos) or (len(shots) > 1 and not m):
+    elif (lines and len([s for s in lines if real_voice(line_file(movie, s)) or talk_clip(movie, s)]) < len(lines)) \
+            or any(not real_voice(vo_file(movie, s)) for s in vos) or (len(shots) > 1 and not m):
         out("NEXT", "the voices and the music (voices), then cut")
     else:
         out("NEXT", "cut")
@@ -2279,7 +2463,8 @@ def say_line(text, voice, rate, dst, work, tag, wps=None):
         tempo = max(0.7, min(1.1, said / (words(text) / wps + 0.15)))
         af = f"atempo={tempo:.4f}," + af
     run_ff(["-i", str(aiff), "-af", af, "-ac", "2", str(dst)], f"finish {tag}")
-    return probe(dst)["duration"]
+    lead, last = speech_span(dst)
+    return last - lead
 
 
 def cmd_voice(args):
@@ -2297,13 +2482,19 @@ def cmd_voice(args):
         if vos:
             v = t["narrator_voice"] or ("picked (narrator_voice_id)" if t["narrator_voice_id"] else "not picked yet")
             out("NARRATOR", f"{v}, {t['narrator'] or G['vo']}")
+        stale = voice_changed(movie, scenes)
         for s in lines:
             f, tc = line_file(movie, s), talk_clip(movie, s)
-            state = "lip-synced" if tc else (f"HAVE {f.name}" if f else "missing")
+            state = ("lip-synced" if tc else (f"free draft {f.name}" if is_draft(f) else f"HAVE {f.name}" if f else "missing"))
+            if (tc or f) in stale:
+                state = f"OLD WORDS in {(tc or f).name}: make it again"
             out(f"LINE {s['id']:02d}", f"{state}  {by[s['speaker']]['first']}: \"{s['line']}\"")
         for s in vos:
             f = vo_file(movie, s)
-            out(f"VO {s['id']:02d}", f"{'HAVE ' + f.name if f else 'missing'}  \"{s['vo']}\"")
+            state = (('free draft ' if is_draft(f) else 'HAVE ') + f.name) if f else 'missing'
+            if f and f in stale:
+                state = f"OLD WORDS in {f.name}: make it again"
+            out(f"VO {s['id']:02d}", f"{state}  \"{s['vo']}\"")
         out("NEXT", "make them with Higgsfield (shots.json: lines, narration, lipsync), record them "
             "(animator.py add memo.m4a --line 3), or voice --say for free draft voices")
         return
@@ -2337,13 +2528,17 @@ def cmd_voice(args):
     work = fresh_work(movie)
     (movie / "sound").mkdir(exist_ok=True)
     made = 0
+    stale = voice_changed(movie, scenes)
     for s in lines:
         c = by[s["speaker"]]
         old = line_file(movie, s)
-        if old and not args.redo:
-            out("KEPT", f"{old.name} (add --redo to replace it)")
+        if real_voice(old) and old not in stale:
+            out("KEPT", f"{old.name}: a real voice, so no free draft replaces it")
             continue
-        dst = movie / "sound" / f"line-{s['id']:02d}.wav"
+        if old and old not in stale and not args.redo:
+            out("KEPT", f"{old.name} (add --redo to make it again)")
+            continue
+        dst = movie / "sound" / f"line-{s['id']:02d}.say.wav"
         d = say_line(s["line"], cast_voice[c["id"]], args.rate or 185, dst, work, f"line-{s['id']:02d}")
         out(f"LINE {s['id']:02d}", f"{dst.name}, {d:.1f} s, {c['first']} in {cast_voice[c['id']]}'s voice  \"{s['line']}\"")
         if s["line_at"] + d > s["dur"] + 0.05:
@@ -2354,10 +2549,13 @@ def cmd_voice(args):
     wps = max(1.5, min(4.0, rate / 60))
     for s in vos:
         old = vo_file(movie, s)
-        if old and not args.redo:
-            out("KEPT", f"{old.name} (add --redo to replace it)")
+        if real_voice(old) and old not in stale:
+            out("KEPT", f"{old.name}: a real voice, so no free draft replaces it")
             continue
-        dst = movie / "sound" / f"vo-{s['id']:02d}.wav"
+        if old and old not in stale and not args.redo:
+            out("KEPT", f"{old.name} (add --redo to make it again)")
+            continue
+        dst = movie / "sound" / f"vo-{s['id']:02d}.say.wav"
         d = say_line(s["vo"], nar, rate, dst, work, f"vo-{s['id']:02d}", wps=wps)
         out(f"VO {s['id']:02d}", f"{dst.name}, {d:.1f} s  \"{s['vo']}\"")
         st, (end, what) = vo_room(s, vos, scenes, by, total)
@@ -2575,7 +2773,8 @@ def cmd_cut(args):
     work = fresh_work(movie)
     ink = Ink(work)
     segs, preview = [], []
-    notes = changed_since_made(movie, [s for s in scenes if s["type"] == "shot"]) + long_lines(movie, scenes)
+    notes = (changed_since_made(movie, [s for s in scenes if s["type"] == "shot"]) + long_lines(movie, scenes)
+             + stale_notes(movie, voice_changed(movie, scenes)))
     for i, s in enumerate(scenes):
         seg = work / f"s{i + 1:03d}.mp4"
         segs.append(seg.name)
@@ -2620,11 +2819,24 @@ def cmd_cut(args):
                     notes.append(f"Scene {s['id']}: the clip is {info['width']}x{info['height']}, not {t['format']}, "
                                  "so it's cropped to fit.")
                 vf = cover + [f"fps={FPS}"]
-                if avail < dur - 0.02:
-                    vf.append(f"tpad=stop_mode=clone:stop_duration={dur - avail + 0.5:.2f}")
-                    notes.append(f"Scene {s['id']}: the clip runs out {dur - avail:.1f} s early, so its last frame holds.")
-                run_ff(["-ss", f"{start:.3f}", "-i", str(clip), "-vf", ",".join(vf + over + fades), "-an",
-                        "-frames:v", str(frames)] + ENC + [seg.name], f"cut scene {s['id']}", cwd=work)
+                first = shot_clip(movie, s, talk=False) if clip.stem.endswith("-talk") else None
+                more = (probe(first)["duration"] or 0) - (start + avail) if first else 0
+                if avail < dur - 0.02 and more > 0.1:
+                    # the lip-sync stops after the last word: the rest of the shot comes from the first clip
+                    vf2 = vf + ([f"tpad=stop_mode=clone:stop_duration={dur - avail - more + 0.5:.2f}"]
+                                if avail + more < dur - 0.02 else [])
+                    graph = (f"[0:v]{','.join(vf)}[a];[1:v]{','.join(vf2)}[b];[a][b]concat=n=2:v=1:a=0"
+                             + "".join("," + f for f in over + fades) + "[v]")
+                    run_ff(["-ss", f"{start:.3f}", "-t", f"{avail:.3f}", "-i", str(clip),
+                            "-ss", f"{start + avail:.3f}", "-i", str(first), "-filter_complex", graph,
+                            "-map", "[v]", "-an", "-frames:v", str(frames)] + ENC + [seg.name],
+                           f"cut scene {s['id']}", cwd=work)
+                else:
+                    if avail < dur - 0.02:
+                        vf.append(f"tpad=stop_mode=clone:stop_duration={dur - avail + 0.5:.2f}")
+                        notes.append(f"Scene {s['id']}: the clip runs out {dur - avail:.1f} s early, so its last frame holds.")
+                    run_ff(["-ss", f"{start:.3f}", "-i", str(clip), "-vf", ",".join(vf + over + fades), "-an",
+                            "-frames:v", str(frames)] + ENC + [seg.name], f"cut scene {s['id']}", cwd=work)
             elif still:
                 zoom = f"scale=w='trunc({W}*(1+0.06*t/{dur:.3f})/2)*2':h=-2:eval=frame"
                 vf = cover + [zoom, f"crop={W}:{H}", "setsar=1"]
@@ -2719,6 +2931,12 @@ def cmd_cut(args):
     info = probe(dest)
     for n in notes + damaged_notes(movie):
         out("NOTE", n)
+    drafts = [f.name for s in scenes for f in (
+        line_file(movie, s) if s["type"] == "shot" and s["line"] and not talk_clip(movie, s) else None,
+        vo_file(movie, s) if s["vo"] else None) if is_draft(f)]
+    if drafts:
+        out("NOTE", f"The voices are free Mac drafts for now ({', '.join(drafts)}): make the real ones (voices) "
+            "before anyone else sees it.")
     out("SOUND", sound)
     if preview:
         out("PREVIEW", f"not made yet: scene {', '.join(preview)}. This is a moving storyboard to check the "
@@ -2752,7 +2970,7 @@ def mix_sound(movie, t, scenes, total, work):
     for s in scenes:
         vo = vo_file(movie, s) if s["vo"] else None
         if vo:
-            events.append({"path": vo, "at": s["start"] + s["vo_at"], "vol": 1.0, "kind": "voice", "what": "vo"})
+            events.append(dict(voice_event(vo), at=s["start"] + s["vo_at"], what="vo"))
         if s["type"] != "shot":
             continue
         tc, clip = talk_clip(movie, s), shot_clip(movie, s, talk=False)
@@ -2761,7 +2979,7 @@ def mix_sound(movie, t, scenes, total, work):
             # the lip-synced clip carries the line; the first clip said it in another voice, so it stays out
             clip_event(tc, s, 1.0, "voice", "talk")
         elif line:
-            events.append({"path": line, "at": s["start"] + s["line_at"], "vol": 1.0, "kind": "voice", "what": "line"})
+            events.append(dict(voice_event(line), at=s["start"] + s["line_at"], what="line"))
             if clip and probe(clip)["audio"] and s["sound"]:  # off, unless the shot asks for it
                 clip_event(clip, s, s["sound"], "fx", "fx")
         elif clip and probe(clip)["audio"]:
@@ -2882,9 +3100,9 @@ def cmd_status(args):
     need = [c for c in cast if c["photos"] and c["id"] in acting]
     designed = sum(1 for c in need if char_design(movie, c))
     lines = [s for s in shots if s["line"] and s["speaker"]]
-    voiced = sum(1 for s in lines if line_file(movie, s) or talk_clip(movie, s))
+    voiced = sum(1 for s in lines if real_voice(line_file(movie, s)) or talk_clip(movie, s))
     vos = [s for s in scenes if s["vo"]]
-    narrated = sum(1 for s in vos if vo_file(movie, s))
+    narrated = sum(1 for s in vos if real_voice(vo_file(movie, s)))
     out("FILM", f"{t['title']} ({G['name']}, {t['format']}, {mmss(total)}, {len(scenes)} scene{'s' if len(scenes) != 1 else ''})")
     out("CAST", ", ".join(f"{c['name']}" + (f" as {c['character']}" if c["character"] else "") for c in cast) or "nobody yet")
     if need:

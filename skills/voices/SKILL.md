@@ -24,10 +24,12 @@ character's voice, and what's made so far.
 
 The lines live in `film.json`: `"line"` on a shot (with `"speaker"` when more than one person is in
 it) and `"vo"` on any scene for the narrator. Add or change them there with them, then run `script`:
-it warns when a line is too long for its shot. Short lines land best: under 10 words.
+it warns when a line is too long for its shot. Lines of 7 to 10 words land best, said by someone
+alone in the shot: long enough to lip-sync (about 2 seconds of talking), short enough to fit.
 
 Ask how each character should sound, unless they've said: it goes in `cast.json` as `"sounds"` ("a
-deep, dramatic voice", "fast and squeaky"). The narrator comes from the style (`animator.py styles`)
+deep, dramatic man's voice", "a fast, squeaky little girl's voice"). Say whose voice it is (a man's, a
+woman's, a girl's): the free draft voices go by those words. The narrator comes from the style (`animator.py styles`)
 unless `"narrator"` in `film.json` says otherwise.
 
 ## 2. A free draft first
@@ -36,7 +38,8 @@ unless `"narrator"` in `film.json` says otherwise.
 character, picked from their `"sounds"`, and the narrator in the style's voice. `"say"` in
 `cast.json` picks a character's Mac voice by name (`say -v '?'` lists them). Then `animator.py cut`:
 they hear the whole film with the timing, for free. A `TOO LONG` line needs fewer words or a longer
-shot. It's a robot draft: the real voices come next.
+shot. It's a robot draft, saved as `sound/line-03.say.wav`: the real voices come next, and each one
+replaces its draft (`shots` and `check` still count a line with only a draft as not made).
 
 ## 3. The real voices
 
@@ -62,17 +65,31 @@ in.
 
 A clip that talks (`"talks"` in `shots.json`) has the character saying the line in a voice Seedance
 picks, so it can change from shot to shot. The lip-sync matches the mouth to the character's own
-line instead. For each talking shot, once its clip and its line are made (`lipsync` in
-`shots.json`):
+line instead. It works on a shot with the speaker alone in it: given a group shot, Intone rebuilt
+the shot around the speaker and dropped everyone else (December 2026), so a line in a group shot
+plays like a dub, and `shots` lists a lip-sync only for the solo shots.
 
-1. The clip as `video` (its job id, or upload `scenes/scene-03.mp4` with `media_upload`,
-   `curl -X PUT` and `media_confirm`) and the line as `audio_references` (upload `sound/line-03.mp3`
-   the same way).
-2. Price it: `estimate_video_cost` with model `intone`, its `params` and those medias. Ask.
+For each one, once its clip and its line are made, run `animator.py shots` again: it makes
+`sound/line-03-sync.mp3`, the line with silence before it, so the words land where they fall in the
+shot (`lipsync` in `shots.json`).
+
+1. Upload both files with `media_upload`, `curl -X PUT` and `media_confirm`: the clip
+   (`scenes/scene-03.mp4`) and the timed line (`sound/line-03-sync.mp3`). The clip has to be
+   uploaded: its job id doesn't work here.
+2. Price it: `estimate_video_cost` with model `intone`, its `params`, the clip as `video` and the
+   timed line as `audio_references`. It costs what the clip did: 12 credits for a 4 second clip at
+   480p (December 2026). Ask.
 3. `generate_video` with the same, `jobs_wait`, and download it as its `save_as`:
    `scenes/scene-03-talk.mp4`.
+4. Watch it before you use it: Intone can say part of the line a little later, or in a slightly
+   different tone. Not right? Delete it, and the line plays over the first clip like a dub.
 
-The cut uses the lip-synced clip in place of the first one, with the character's own voice. With a
+A line needs about 2 seconds of talking (7 words or more) to lip-sync: Intone turns a shorter one
+down ("The voice has no speech"), at no cost, and `shots` marks it `too_short`. A short line still
+plays, like a dub. That works best when the speaker is seen from behind or far away.
+
+The cut uses the lip-synced clip in place of the first one, with the character's own voice. It
+stops a second or so after the last word, and the rest of the shot comes from the first clip. With a
 line made but no lip-sync, the line plays over the clip like a dub (the clip's own sound is off for
 that shot). With no line made, the clip's own sound plays, with Seedance's voice.
 
