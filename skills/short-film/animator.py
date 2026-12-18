@@ -2048,7 +2048,8 @@ def build_plan(movie, t, scenes, cast, total, G):
                   "Keep everything in the photo: every person and animal in it, where they are, their poses, "
                   "expressions and clothes, the camera angle and the place.",
                   f"Turn each person into {an(style_kind)} character who still looks exactly like themselves: the same "
-                  "face shape, hair, skin tone, age, build and glasses, so they'd know themselves at once."]
+                  "face shape, hair, skin tone, age and build, and any glasses they wear, so they'd know themselves "
+                  "at once."]
             if people:
                 sp.append(photo_who(people))
             if dlabels:

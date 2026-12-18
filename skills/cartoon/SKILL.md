@@ -65,7 +65,8 @@ Run `animator.py check`. It makes `compare-01.jpg`: the photo and the cartoon si
 it before you show them:
 
 - everyone from the photo is there, in the same places and poses;
-- each face is recognisably that person: face shape, hair, skin tone, glasses;
+- each face is recognisably that person (face shape, hair, skin tone, any glasses), with nothing
+  added they don't have (glasses, a beard, freckles);
 - it's clearly the style they picked, with no text, logos or watermarks, no extra fingers.
 
 Show them `compare-01.jpg`. If a face isn't right, say which and offer one redo (ask before spending
